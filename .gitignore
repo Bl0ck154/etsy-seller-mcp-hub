@@ -5,3 +5,5 @@ config.json
 state/
 credentials/
 .DS_Store
+*.bak*
+.deploy-*/

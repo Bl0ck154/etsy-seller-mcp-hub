@@ -34,7 +34,7 @@ test('local stdio introspection exposes tools without Etsy credentials', () => {
   assert.equal(initialized?.result?.protocolVersion, '2025-06-18');
   assert.ok(initialized?.result?.capabilities?.tools);
   const listed = messages.find(message => message.id === 2);
-  assert.equal(listed?.result?.tools?.length, 53, 'Read-only directory inspection should expose all read-only tools');
+  assert.equal(listed?.result?.tools?.length, 54, 'Read-only directory inspection should expose all read-only tools');
   for (const tool of listed.result.tools) {
     assert.ok(tool.name && tool.description, 'Listed tools must have names and descriptions');
     assert.equal(tool.annotations?.readOnlyHint, true, `Tool ${tool.name} must be read-only`);

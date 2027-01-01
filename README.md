@@ -8,7 +8,7 @@
 [Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=etsy-seller-mcp-hub)
 [![Glama score](https://glama.ai/mcp/servers/Bl0ck154/etsy-seller-mcp-hub/badges/score.svg)](https://glama.ai/mcp/servers/Bl0ck154/etsy-seller-mcp-hub)
 
-**Open-source MCP server for Etsy sellers.** Manage your own Etsy shop's listings, orders, inventory, personalization and media with AI assistants, scripts or local applications. Built on the Etsy Open API v3 with **79 MCP tools**, a CLI and a local HTTP gateway.
+**Open-source MCP server for Etsy sellers.** Manage your own Etsy shop's listings, orders, inventory, personalization and media with AI assistants, scripts or local applications. Built on the Etsy Open API v3 with **84 MCP tools**, a CLI and a local HTTP gateway.
 
 This is a **seller-side shop management toolkit**. It does not monitor consumer prices, search for buyer deals or automate shopping.
 
@@ -20,7 +20,7 @@ This is a **seller-side shop management toolkit**. It does not monitor consumer 
 
 - Inspect active listings and inventory; review orders, transactions, shop data and shipping settings.
 - Update approved listings, inventory and personalization; upload product images, videos or files.
-- Use Etsy's current Open API v3 endpoints through 79 MCP tools, with advanced raw API operations when needed.
+- Use Etsy's current Open API v3 endpoints through 84 MCP tools, with advanced raw API operations when needed.
 - Run the same seller workflows from the `etsyctl` CLI, local HTTP API or compatible AI clients.
 
 Example prompts: “Which of my active listings have low stock?”, “Show paid but unshipped orders by ID”, “Review the personalization options for listing 123456789”, “Prepare these listing changes for my approval”.
@@ -119,7 +119,7 @@ ETSY_HUB_CONFIG=/absolute/path/config.json node src/server.mjs
 
 The service binds to **127.0.0.1** by default and refuses external binds without an internal bearer token. For remote use, add authenticated TLS and appropriate access controls. Existing remote MCP OAuth supports a private, owner-approved ChatGPT client, not general third-party seller sign-in.
 
-The public self-hosted MCP exposes **79 tools in full mode**. Set `ETSY_MCP_READ_ONLY=1` to expose only 53 tools annotated read-only. To enable writes, remove the read-only variable, grant the necessary Etsy OAuth write scopes and reauthorize your own shop. [Full-access steps](docs/QUICKSTART.md#enable-full-shop-management-optional). This is an additional tool filter, not a substitute for Etsy OAuth permissions. Typed listing, inventory and media writes create backups where supported; **raw API writes have no automatic snapshots**. Confirm any live modification before giving an AI client write access.
+The public self-hosted MCP exposes **84 tools in full mode**. Set `ETSY_MCP_READ_ONLY=1` to expose only 54 tools annotated read-only. To enable writes, remove the read-only variable, grant the necessary Etsy OAuth write scopes and reauthorize your own shop. [Full-access steps](docs/QUICKSTART.md#enable-full-shop-management-optional). This is an additional tool filter, not a substitute for Etsy OAuth permissions. Typed listing, inventory and media writes create backups where supported; **raw API writes have no automatic snapshots**. Confirm any live modification before giving an AI client write access.
 
 ### Docker
 

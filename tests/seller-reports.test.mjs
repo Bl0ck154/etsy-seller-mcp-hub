@@ -39,7 +39,7 @@ test('low-stock empty inventory does not invent quantities', async () => {
 test('seller reports exposed as read-only MCP tools', () => {
   const low = ETSY_MCP_TOOLS.find(t => t.name === 'etsy_report_low_stock');
   const pending = ETSY_MCP_TOOLS.find(t => t.name === 'etsy_report_unshipped');
-  assert.equal(ETSY_MCP_TOOLS.length, 79);
+  assert.equal(ETSY_MCP_TOOLS.length, 84);
   assert.equal(low.annotations.readOnlyHint, true);
   assert.equal(pending.annotations.readOnlyHint, true);
   assert.equal(low.inputSchema.properties.limit.maximum, 25);
