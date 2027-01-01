@@ -128,3 +128,65 @@ test('typed media upload requires bytes or an existing Etsy media id', async () 
   await assert.rejects(adapter.call('etsy_video_upload', { listing_id: '123' }), /file or video_id is required/);
   await assert.rejects(adapter.call('etsy_file_upload', { listing_id: '123' }), /file or listing_file_id is required/);
 });
+
+test('one property set call updates multiple listings and never issues a delete', async () => {
+  const set = ETSY_MCP_TOOLS.find(t => t.name === 'etsy_listing_properties_set');
+  const remove = ETSY_MCP_TOOLS.find(t => t.name === 'etsy_listing_property_delete');
+  assert.equal(set.annotations.readOnlyHint, false);
+  assert.equal(set.annotations.destructiveHint, false);
+  assert.equal(remove.annotations.destructiveHint, true);
+  const { hub, calls } = requestHub();
+  const adapter = new EtsyMcpAdapter(hub, config);
+  const changes = [
+    { listing_id: '10', property_id: '5', value_ids: [1, 2], values: ['Red', 'Blue'] },
+    { listing_id: '10', property_id: '6', value_ids: [3], values: ['Large'], scale_id: 7 },
+    { listing_id: '11', property_id: '6', value_ids: [4], values: ['Small'] },
+  ];
+  const result = await adapter.call('etsy_listing_properties_set', { shop: 'second', changes });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls.map(c => [c.method, c.apiPath, c.form]), changes.map(({ listing_id, property_id, ...form }) =>
+    ['PUT', `/application/shops/33448161/listings/${listing_id}/properties/${property_id}`, form]));
+  await adapter.call('etsy_listing_property_delete', { listing_id: '10', property_id: '6' });
+  assert.equal(calls[3].method, 'DELETE');
+  assert.equal(calls[3].apiPath, '/application/shops/23207964/listings/10/properties/6');
+});
+
+test('property changes are validated before writing and report individual Etsy errors', async () => {
+  const { hub, calls } = requestHub();
+  const adapter = new EtsyMcpAdapter(hub, config);
+  const item = { listing_id: '10', property_id: '5', value_ids: [1], values: ['Red'] };
+  for (const invalid of [{ property_id: '../inventory' }, { values: [] }, { action: 'delete' }]) {
+    await assert.rejects(adapter.call('etsy_listing_properties_set', { changes: [item, { ...item, ...invalid }] }));
+  }
+  assert.equal(calls.length, 0);
+  const request = hub.request;
+  hub.request = async input => {
+    if (input.apiPath.endsWith('/5')) throw new Error('Etsy API HTTP 400');
+    return request(input);
+  };
+  const result = await adapter.call('etsy_listing_properties_set', { changes: [item, { ...item, property_id: '6' }] });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.results, [
+    { listing_id: '10', property_id: '5', ok: false, error: 'Etsy API HTTP 400' },
+    { listing_id: '10', property_id: '6', ok: true },
+  ]);
+});
+
+test('cached property tool accepts the original set and delete calls', async () => {
+  const name = 'etsy_listing_property_write';
+  const tool = ETSY_MCP_TOOLS.find(t => t.name === name);
+  assert.equal(tool.annotations.readOnlyHint, false);
+  assert.equal(tool.annotations.destructiveHint, true);
+  const { hub, calls } = requestHub();
+  const adapter = new EtsyMcpAdapter(hub, config);
+  const args = { shop: 'second', listing_id: '10', property_id: '6' };
+  const body = { value_ids: [3], values: ['Large'], scale_id: 7 };
+  const result = await adapter.call(name, { ...args, action: 'set', body });
+  assert.deepEqual(result, { data: { ok: true }, meta: { status: 200 } });
+  await adapter.call(name, { ...args, action: 'delete' });
+  await assert.rejects(adapter.call(name, args), /action/);
+  const path = '/application/shops/33448161/listings/10/properties/6';
+  assert.deepEqual(calls.map(c => [c.method, c.apiPath, c.body]), [
+    ['PUT', path, body], ['DELETE', path, undefined],
+  ]);
+});

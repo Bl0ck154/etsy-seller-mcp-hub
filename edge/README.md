@@ -1,6 +1,6 @@
 # Etsy API Hub on Cloudflare Workers — Malinary staging
 
-Deploy target: Cloudflare account `Malinary.art@gmail.com's Account`, Worker `etsy-api-hub-malinary` and EU-jurisdiction D1 `etsy-api-hub-edge`.
+Deploy target: the Malinary Cloudflare account, Worker `etsy-api-hub-malinary` and EU-jurisdiction D1 `etsy-api-hub-edge`.
 
 ## Non-destructive migration
 

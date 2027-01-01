@@ -11,7 +11,7 @@ import {
   validatePersonalizationQuestions,
 } from './etsy-schema.mjs';
 
-function id(value, name) {
+export function id(value, name) {
   const text = String(value ?? '').trim();
   if (!/^\d+$/.test(text) || Number(text) < 1) throw inputError(`${name} must be a positive numeric id`);
   return text;
@@ -300,18 +300,8 @@ export class EtsyHub {
     });
   }
 
-  async deleteImage(listingId, imageId, { shop = null, backup = true } = {}) {
-    const cfg = this.shop(shop);
-    const lid = id(listingId, 'listing_id');
-    const iid = id(imageId, 'image_id');
-    let snapshot = null;
-    if (backup) snapshot = (await this.snapshotListing(lid, { shop: cfg.alias })).data.file;
-    const result = await this.request({
-      shop: cfg.alias, method: 'DELETE',
-      apiPath: `/application/shops/${cfg.shop_id}/listings/${lid}/images/${iid}`,
-      operation: 'images.delete',
-    });
-    return { ...result, backup: snapshot };
+  async deleteImage(listingId, imageId, options = {}) {
+    return this.deleteMedia('image', listingId, imageId, options);
   }
 
   async uploadImageData(listingId, file, { shop = null, listingImageId = undefined, rank = undefined, overwrite = undefined, isWatermarked = undefined, altText = undefined, backup = true } = {}) {
@@ -359,14 +349,120 @@ export class EtsyHub {
     return { ...result, backup: snapshot };
   }
 
-  async deleteVideo(listingId, videoId, { shop = null, backup = true } = {}) {
+  async deleteVideo(listingId, videoId, options = {}) {
+    return this.deleteMedia('video', listingId, videoId, options);
+  }
+
+  // Etsy keeps deleted images and videos and can attach them again by ID, so a deletion is
+  // reversible as long as we remember what was removed. No record saved means no deletion.
+  async deleteMedia(kind, listingId, mediaId, { shop = null, backup = true, known = null } = {}) {
     const cfg = this.shop(shop);
     const lid = id(listingId, 'listing_id');
-    const vid = id(videoId, 'video_id');
-    let snapshot = null;
-    if (backup) snapshot = (await this.snapshotListing(lid, { shop: cfg.alias })).data.file;
-    const result = await this.request({ shop: cfg.alias, method: 'DELETE', apiPath: `/application/shops/${cfg.shop_id}/listings/${lid}/videos/${vid}`, operation: 'videos.delete' });
-    return { ...result, backup: snapshot };
+    const mid = id(mediaId, `${kind}_id`);
+    const image = kind === 'image';
+    const current = known || (image
+      ? await this.getImage(lid, mid, { shop: cfg.alias })
+      : await this.getVideo(lid, mid, { shop: cfg.alias })).data || {};
+    const record = { kind, shop: cfg.alias, listing_id: lid, media_id: mid, deleted_at: new Date().toISOString() };
+    if (image) {
+      record.url = current.url_fullxfull ?? null;
+      record.rank = current.rank ?? null;
+      record.alt_text = current.alt_text ?? null;
+      record.variation_links = await this.variationLinks(cfg, lid, mid);
+    } else {
+      record.url = current.video_url ?? null;
+      record.thumbnail_url = current.thumbnail_url ?? null;
+    }
+    const snapshot = backup ? (await this.snapshotListing(lid, { shop: cfg.alias })).data.file : null;
+    await this.saveDeletedMedia(record);
+    const result = await this.request({
+      shop: cfg.alias, method: 'DELETE',
+      apiPath: `/application/shops/${cfg.shop_id}/listings/${lid}/${kind}s/${mid}`,
+      operation: `${kind}s.delete`,
+    });
+    return { ...result, backup: snapshot, deleted: record };
+  }
+
+  async variationLinks(cfg, lid, imageId) {
+    try {
+      const { data } = await this.request({
+        shop: cfg.alias,
+        apiPath: `/application/shops/${cfg.shop_id}/listings/${lid}/variation-images`,
+        operation: 'variation_images.get',
+      });
+      return (data?.results || []).filter(link => String(link.image_id) === imageId);
+    } catch (error) {
+      if (error?.status === 404) return [];
+      throw error;
+    }
+  }
+
+  async restoreMedia(kind, listingId, mediaId, { shop = null, rank = undefined } = {}) {
+    if (!['image', 'video'].includes(kind)) throw inputError('kind must be image or video');
+    const cfg = this.shop(shop);
+    const lid = id(listingId, 'listing_id');
+    const mid = id(mediaId, 'media_id');
+    const record = await this.findDeletedMedia(cfg.alias, lid, kind, mid);
+    const live = (kind === 'image'
+      ? await this.listImages(lid, { shop: cfg.alias })
+      : await this.listVideos(lid, { shop: cfg.alias })).data?.results || [];
+    if (live.some(item => String(item.listing_image_id ?? item.video_id) === mid)) {
+      return { data: { restored: false, already_attached: true, record } };
+    }
+    let result;
+    if (kind === 'image') {
+      // Without a known position append: Etsy's default rank 1 would take the cover position.
+      // Ranks keep gaps after a deletion, so count from the highest rank, not the image count.
+      const last = Math.min(20, Math.max(0, ...live.map(item => item.rank || 0)) + 1);
+      result = await this.uploadImageData(lid, null, {
+        shop: cfg.alias, listingImageId: mid, rank: rank ?? record?.rank ?? last,
+        altText: record?.alt_text || undefined, backup: false,
+      });
+    } else {
+      result = await this.uploadVideo(lid, null, {
+        shop: cfg.alias, videoId: mid, isMultiVideo: live.length ? true : undefined, backup: false,
+      });
+    }
+    const links = record?.variation_links || [];
+    return {
+      data: {
+        restored: true, media: result.data, record,
+        ...(links.length ? { variation_links_to_reapply: links } : {}),
+      },
+      meta: result.meta,
+    };
+  }
+
+  deletedMediaDir(alias, lid = '') {
+    return path.join(this.config.backup_dir, alias, 'deleted-media', lid);
+  }
+
+  async saveDeletedMedia(record) {
+    const dir = this.deletedMediaDir(record.shop, record.listing_id);
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(dir, `${record.kind}-${record.media_id}.json`), JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
+  }
+
+  async findDeletedMedia(alias, lid, kind, mid) {
+    try {
+      return JSON.parse(await fs.readFile(path.join(this.deletedMediaDir(alias, lid), `${kind}-${mid}.json`), 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async listDeletedMedia({ shop = null, listingId = null, limit = 25 } = {}) {
+    const alias = this.shop(shop).alias;
+    const subdirs = async dir => fs.readdir(dir).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+    const listings = listingId ? [id(listingId, 'listing_id')] : await subdirs(this.deletedMediaDir(alias));
+    const records = [];
+    for (const lid of listings) {
+      for (const file of await subdirs(this.deletedMediaDir(alias, lid))) {
+        records.push(JSON.parse(await fs.readFile(path.join(this.deletedMediaDir(alias, lid), file), 'utf8')));
+      }
+    }
+    return { data: { results: records.sort((a, b) => b.deleted_at.localeCompare(a.deleted_at)).slice(0, limit) } };
   }
 
   async listFiles(listingId, { shop = null } = {}) {

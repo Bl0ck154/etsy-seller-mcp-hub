@@ -111,7 +111,7 @@ class EdgeTokenStore {
 }
 // Cloudflare global fetch is sensitive to the call receiver. Do not pass it as a bare method reference.
 export const cloudflareEtsyFetch = (...args) => fetch(...args);
-class EdgeHub extends EtsyHub {
+export class EdgeHub extends EtsyHub {
   constructor(env) {
     const shops = readShops(env);
     super({ shops, default_shop: Object.keys(shops)[0] || 'main', audit_file: null, server: { host: 'cloudflare', port: 443, auth_token_file: null } });
@@ -138,7 +138,21 @@ class EdgeHub extends EtsyHub {
     if (payload.length > 1200000) throw fail('SNAPSHOT_TOO_LARGE_NO_MUTATION', 413);
     const key = crypto.randomUUID();
     await this.env.DB.prepare('INSERT INTO hub_snapshots(id,alias,listing_id,at,sealed) VALUES(?,?,?,?,?)').bind(key, cfg.alias, id, now(), payload).run();
-    return { data: { file: 'd1://hub_snapshots/' + key } };
+    // setPersonalization() reads data.snapshot to preserve existing add-on prices.
+    return { data: { file: 'd1://hub_snapshots/' + key, snapshot } };
+  }
+  async saveDeletedMedia(record) {
+    await this.env.DB.prepare('INSERT OR REPLACE INTO hub_deleted_media(alias,listing_id,kind,media_id,at,record) VALUES(?,?,?,?,?,?)')
+      .bind(record.shop, record.listing_id, record.kind, record.media_id, now(), JSON.stringify(record)).run();
+  }
+  async findDeletedMedia(alias, listingId, kind, mediaId) {
+    const row = await this.env.DB.prepare('SELECT record FROM hub_deleted_media WHERE alias=? AND listing_id=? AND kind=? AND media_id=?').bind(alias, listingId, kind, mediaId).first();
+    return row ? JSON.parse(row.record) : null;
+  }
+  async listDeletedMedia({ shop = null, listingId = null, limit = 25 } = {}) {
+    const rows = await this.env.DB.prepare('SELECT record FROM hub_deleted_media WHERE alias=? AND (? IS NULL OR listing_id=?) ORDER BY at DESC LIMIT ?')
+      .bind(this.shop(shop).alias, listingId, listingId, Math.min(Number(limit) || 25, 100)).all();
+    return { data: { results: (rows.results || []).map(row => JSON.parse(row.record)) } };
   }
 }
 async function hmacKey(env) {
@@ -183,12 +197,68 @@ async function authorized(req, env, resource) {
   const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   return Boolean(token && (env.MCP_SIGNING_KEY || env.MCP_OWNER_PASSWORD) && await verify(env, token, 'access', resource));
 }
-const MCP_READ_ONLY_TOOLS = new Set(["etsy_capabilities","etsy_shops","etsy_openapi_ping","etsy_shop_get","etsy_shop_search","etsy_shop_by_owner","etsy_listings_list","etsy_listing_get","etsy_listings_batch_get","etsy_listings_batch_inventory","etsy_listings_batch_shipping","etsy_listing_product_get","etsy_listing_offering_get","etsy_orders_list","etsy_order_get","etsy_transactions_list","etsy_transaction_get","etsy_reviews_list","etsy_payments_get","etsy_payment_by_receipt","etsy_ledger_entries","etsy_ledger_entry_get","etsy_payments_by_ledger_entries","etsy_personalization_get","etsy_inventory_get","etsy_images_list","etsy_image_get","etsy_videos_list","etsy_video_get","etsy_files_list","etsy_file_get","etsy_listing_properties_get","etsy_listing_translation_get","etsy_variation_images_get","etsy_shipping_profiles_list","etsy_shipping_profile_get","etsy_processing_profiles_list","etsy_processing_profile_get","etsy_return_policies_list","etsy_return_policy_get","etsy_sections_list","etsy_section_get","etsy_taxonomy_get","etsy_production_partners","etsy_holiday_preferences_list","etsy_shipping_carriers","etsy_user_me","etsy_user_get","etsy_user_addresses_list","etsy_user_address_get","etsy_request_read"]);
+const MCP_READ_ONLY_TOOLS = new Set(["etsy_capabilities","etsy_shops","etsy_openapi_ping","etsy_shop_get","etsy_shop_search","etsy_shop_by_owner","etsy_listings_list","etsy_listing_get","etsy_listings_batch_get","etsy_listings_batch_inventory","etsy_listings_batch_shipping","etsy_listing_product_get","etsy_listing_offering_get","etsy_orders_list","etsy_order_get","etsy_transactions_list","etsy_transaction_get","etsy_reviews_list","etsy_payments_get","etsy_payment_by_receipt","etsy_ledger_entries","etsy_ledger_entry_get","etsy_payments_by_ledger_entries","etsy_personalization_get","etsy_inventory_get","etsy_images_list","etsy_image_get","etsy_deleted_media_list","etsy_videos_list","etsy_video_get","etsy_files_list","etsy_file_get","etsy_listing_properties_get","etsy_listing_translation_get","etsy_variation_images_get","etsy_shipping_profiles_list","etsy_shipping_profile_get","etsy_processing_profiles_list","etsy_processing_profile_get","etsy_return_policies_list","etsy_return_policy_get","etsy_sections_list","etsy_section_get","etsy_taxonomy_get","etsy_production_partners","etsy_holiday_preferences_list","etsy_shipping_carriers","etsy_user_me","etsy_user_get","etsy_user_addresses_list","etsy_user_address_get","etsy_request_read"]);
 const mcpWrite = name => !MCP_READ_ONLY_TOOLS.has(name);
-const edgeTools = ETSY_MCP_TOOLS.map(tool => {
+// Files do not fit into MCP tool arguments. This tool returns a short-lived signed URL,
+// bound to one listing of one shop, that accepts raw bytes and forwards them to Etsy.
+const UPLOAD_TTL = 1800;
+const UPLOAD_LIMITS = { image: 20 * 1024 * 1024, video: 60 * 1024 * 1024, file: 20 * 1024 * 1024 };
+const UPLOAD_LINK_TOOL = {
+  name: 'etsy_upload_link',
+  title: 'Get direct upload link',
+  description: 'Use this for any image, video or digital file stored on disk instead of base64. Returns a URL valid for 30 minutes and bound to one listing. Send each file with: curl -T FILE "URL?kind=image&rank=1&alt=TEXT" (kind: image, video or file; optional: name, rank, alt, overwrite=true, multi=true for a second video). Several files can use the same URL.',
+  inputSchema: { type: 'object', additionalProperties: false, properties: {
+    listing_id: { type: 'string', pattern: '^[0-9]+$', description: 'Etsy listing ID.' },
+    shop: { type: 'string', minLength: 1, maxLength: 80, description: 'Configured Etsy Hub shop alias. Omit to use the default shop.' }
+  }, required: ['listing_id'] },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+};
+export function sniffUpload(bytes) {
+  const ascii = (from, to) => String.fromCharCode(...bytes.subarray(from, to));
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x89 && ascii(1, 4) === 'PNG') return 'image/png';
+  if (ascii(0, 4) === 'GIF8') return 'image/gif';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  if (ascii(4, 8) === 'ftyp') return ascii(8, 10) === 'qt' ? 'video/quicktime' : 'video/mp4';
+  return null;
+}
+async function uploadLink(env, origin, args) {
+  const listing = String(args.listing_id || '');
+  if (!/^[0-9]+$/.test(listing)) throw fail('listing_id must be numeric');
+  const shop = new EdgeHub(env).shop(args.shop || null).alias;
+  const at = Math.floor(now() / 1000);
+  const token = await sign(env, { typ: 'upload', sub: 'owner', aud: origin + '/upload', shop, listing_id: listing, iat: at, exp: at + UPLOAD_TTL });
+  const url = origin + '/upload/' + token;
+  return { upload_url: url, shop, listing_id: listing, expires_in_seconds: UPLOAD_TTL,
+    examples: ['curl -T photo.jpg "' + url + '?kind=image&rank=1&alt=Short%20description"', 'curl -T clip.mp4 "' + url + '?kind=video"'] };
+}
+async function receiveUpload(req, env, url) {
+  const claims = await verify(env, url.pathname.slice('/upload/'.length).split('/')[0], 'upload', url.origin + '/upload');
+  if (!claims) return json({ ok: false, error: 'invalid_or_expired_upload_link' }, 401);
+  if (env.ENABLE_WRITES !== 'true') return json({ ok: false, error: 'writes_disabled' }, 403);
+  const q = url.searchParams, kind = q.get('kind') || 'image', limit = UPLOAD_LIMITS[kind];
+  if (!Object.hasOwn(UPLOAD_LIMITS, kind)) return json({ ok: false, error: 'kind must be image, video or file' }, 400);
+  if (Number(req.headers.get('content-length') || 0) > limit) return json({ ok: false, error: 'file_too_large', max_bytes: limit }, 413);
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (!bytes.length) return json({ ok: false, error: 'empty_file' }, 400);
+  if (bytes.length > limit) return json({ ok: false, error: 'file_too_large', max_bytes: limit }, 413);
+  const mime = sniffUpload(bytes);
+  if (kind !== 'file' && !mime?.startsWith(kind + '/')) return json({ ok: false, error: 'content_is_not_' + kind }, 415);
+  const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/quicktime': 'mov' }[mime];
+  const name = (q.get('name') || (ext ? kind + '.' + ext : 'file.bin')).replace(/[^\w. -]/g, '_').slice(0, 120);
+  const rank = q.get('rank') ? Number(q.get('rank')) : undefined;
+  if (rank !== undefined && !(Number.isInteger(rank) && rank >= 1 && rank <= 20)) return json({ ok: false, error: 'rank must be 1-20' }, 400);
+  const file = { bytes, name, mime_type: mime || 'application/octet-stream' };
+  const hub = new EdgeHub(env), shop = claims.shop, id = claims.listing_id;
+  const result = kind === 'image' ? await hub.uploadImageData(id, file, { shop, rank, altText: q.get('alt')?.slice(0, 500), overwrite: q.get('overwrite') === 'true' ? true : undefined })
+    : kind === 'video' ? await hub.uploadVideo(id, file, { shop, name, isMultiVideo: q.get('multi') === 'true' ? true : undefined })
+    : await hub.uploadFile(id, file, { shop, name, rank });
+  return json({ ok: true, kind, bytes: bytes.length, data: result.data });
+}
+const edgeTools = [...ETSY_MCP_TOOLS, UPLOAD_LINK_TOOL].map(tool => {
   if (tool.name !== 'etsy_image_upload') return tool;
   const { file_path, ...properties } = tool.inputSchema.properties;
-  return { ...tool, description: 'Upload base64 bytes or associate an existing Etsy image ID. Supports rank, overwrite and alt text.', inputSchema: { ...tool.inputSchema, properties } };
+  return { ...tool, description: 'Upload small base64 bytes or associate an existing Etsy image ID. For files on disk use etsy_upload_link. Supports rank, overwrite and alt text.', inputSchema: { ...tool.inputSchema, properties } };
 });
 // Record only fixed diagnostic labels, never OAuth codes, tokens, state, IPs or passwords.
 async function oauthAudit(env, client, stage, status) {
@@ -228,6 +298,11 @@ async function oauth(req, env, url) {
     const code = random(32);
     await env.DB.prepare('INSERT INTO mcp_codes(code,client_id,redirect_uri,challenge,resource,expires) VALUES(?,?,?,?,?,?)').bind(await hash(code), client, target, challenge, resource, now()+300000).run();
     const targetUrl = new URL(target); targetUrl.searchParams.set('code',code); if(state) targetUrl.searchParams.set('state',state);
+    // Claude can repeat a form POST instead of following the OAuth redirect. Show an explicit callback link for Claude only.
+    if (claude) {
+      await oauthAudit(env,client,'code_issued',200);
+      return html('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etsy Hub access approved</title></head><body style="font:16px system-ui;max-width:440px;margin:12vh auto;padding:24px"><h2>Etsy Hub access approved</h2><p>Your password was accepted. Finish connecting this account in Claude.</p><p><a href="'+escapeAttr(targetUrl.toString())+'" style="display:inline-block;background:#222;color:white;padding:12px 20px;border-radius:8px;text-decoration:none">Continue to Claude</a></p><p>This authorization code expires in 5 minutes.</p></body></html>');
+    }
     await oauthAudit(env,client,'code_issued',302);
     return redirect(targetUrl.toString());
   }
@@ -420,6 +495,7 @@ export default {
       }
       if (path === '/gpt/openapi.json' && req.method === 'GET') return json(buildGptOpenApi({publicBaseUrl:origin}));
       if (path === '/admin/oauth/callback' && req.method === 'GET') return etsyCallback(env,url);
+      if (path.startsWith('/upload/')) return ['PUT','POST'].includes(req.method) ? await receiveUpload(req,env,url) : json({error:'method_not_allowed'},405,{allow:'PUT, POST'});
       if (path === '/admin/connect') return etsyConnect(req,env,url);
       if (path.startsWith('/admin/')) return etsyAdmin(req,env,url);
       if (path === '/mcp' && ['POST','GET','DELETE'].includes(req.method)) {
@@ -436,12 +512,12 @@ export default {
         if (method === 'tools/list') return reply({tools:edgeTools,ttlMs:300000,cacheScope:'private'});
         if (method === 'tools/call') {
           const name = body.params?.name || '', args = body.params?.arguments || {};
-          if (!ETSY_MCP_TOOLS.some(tool => tool.name === name)) return json({jsonrpc:'2.0',id,error:{code:-32601,message:'Unknown tool'}},400);
-          if (name === 'etsy_image_upload' && args.file_path != null) return reply({content:[{type:'text',text:'Cloudflare supports base64 uploads or existing Etsy image IDs, not local file paths.'}],isError:true});
+          if (!edgeTools.some(tool => tool.name === name)) return json({jsonrpc:'2.0',id,error:{code:-32601,message:'Unknown tool'}},400);
+          if (name === 'etsy_image_upload' && args.file_path != null) return reply({content:[{type:'text',text:'Local file paths are not available on Cloudflare. Call etsy_upload_link and send the file to the returned URL.'}],isError:true});
           if (mcpWrite(name) && env.ENABLE_WRITES !== 'true') return reply({content:[{type:'text',text:'Writes disabled during Cloudflare migration.'}],isError:true});
           try {
             const hub = new EdgeHub(env);
-            const value = await new EtsyMcpAdapter(hub, hub.config).call(name,args);
+            const value = name === UPLOAD_LINK_TOOL.name ? await uploadLink(env,origin,args) : await new EtsyMcpAdapter(hub, hub.config).call(name,args);
             return reply({content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value});
           } catch (err) {
             return reply({content:[{type:'text',text:JSON.stringify({ok:false,error:err.message})}],isError:true});

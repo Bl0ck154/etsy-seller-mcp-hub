@@ -192,12 +192,24 @@ export const ETSY_MCP_TOOLS = [
     is_watermarked: { type: 'boolean' },
     alt_text: { type: 'string', maxLength: 500 },
   }, ['listing_id']), { readOnly: false, idempotent: false }),
-  tool('etsy_image_delete', 'Delete listing image', 'Delete one Etsy listing image after a server-side snapshot.', objectSchema({ listing_id: numericId('Etsy listing ID.'), image_id: numericId('Listing image ID.'), shop: shopSchema }, ['listing_id', 'image_id']), { readOnly: false, destructive: true, idempotent: true }),
+  tool('etsy_image_delete', 'Delete listing image', 'Remove one image from a listing. Reversible: its URL, position and alt text are saved and Etsy keeps the file, so etsy_media_restore can put it back.', objectSchema({ listing_id: numericId('Etsy listing ID.'), image_id: numericId('Listing image ID.'), shop: shopSchema }, ['listing_id', 'image_id']), { readOnly: false, idempotent: true }),
+  tool('etsy_images_delete', 'Delete several listing images', 'Remove up to 15 images, from one or many listings of the same shop, in one call. Prefer this over repeated etsy_image_delete. Each image is recorded first and can be put back with etsy_media_restore. Retry only failed items.', objectSchema({
+    images: { type: 'array', minItems: 1, maxItems: 15, items: objectSchema({ listing_id: numericId('Etsy listing ID.'), image_id: numericId('Listing image ID.') }, ['listing_id', 'image_id']) },
+    shop: shopSchema,
+  }, ['images']), { readOnly: false }),
+  tool('etsy_media_restore', 'Restore deleted image or video', 'Put a deleted image or video back on its listing by ID, with the saved position and alt text when they are known. If variation_links_to_reapply is returned, set those links again with etsy_variation_images_set, including the existing links.', objectSchema({
+    kind: { type: 'string', enum: ['image', 'video'] },
+    listing_id: numericId('Etsy listing ID.'),
+    media_id: numericId('ID of the deleted image or video.'),
+    rank: { type: 'integer', minimum: 1, maximum: 20, description: 'Image position. Omit to use the saved one, or the last position when unknown.' },
+    shop: shopSchema,
+  }, ['kind', 'listing_id', 'media_id']), { readOnly: false }),
+  tool('etsy_deleted_media_list', 'List deleted images and videos', 'List images and videos removed through this connector, newest first, with URL, position and alt text.', objectSchema({ listing_id: numericId('Optional listing ID.'), limit, shop: shopSchema })),
 
   tool('etsy_videos_list', 'List listing videos', 'Read all listing videos.', objectSchema({ listing_id: numericId('Etsy listing ID.'), shop: shopSchema }, ['listing_id'])),
   tool('etsy_video_get', 'Get listing video', 'Read one listing video by video ID.', objectSchema({ listing_id: numericId('Etsy listing ID.'), video_id: numericId('Listing video ID.'), shop: shopSchema }, ['listing_id', 'video_id'])),
   tool('etsy_video_upload', 'Upload or assign listing video', 'Upload video bytes as base64/base64url or associate an existing video ID. Etsy supports up to two listing videos when is_multi_video=true.', objectSchema({ listing_id: numericId('Etsy listing ID.'), shop: shopSchema, file: uploadSchema, video_id: numericId('Existing video ID to associate.'), name: { type: 'string', maxLength: 255 }, is_multi_video: { type: 'boolean' } }, ['listing_id']), { readOnly: false, idempotent: false }),
-  tool('etsy_video_delete', 'Delete listing video', 'Delete one listing video after a server-side snapshot.', objectSchema({ listing_id: numericId('Etsy listing ID.'), video_id: numericId('Listing video ID.'), shop: shopSchema }, ['listing_id', 'video_id']), { readOnly: false, destructive: true, idempotent: true }),
+  tool('etsy_video_delete', 'Delete listing video', 'Remove one video from a listing. Reversible: the details are saved and Etsy keeps the file, so etsy_media_restore can put it back.', objectSchema({ listing_id: numericId('Etsy listing ID.'), video_id: numericId('Listing video ID.'), shop: shopSchema }, ['listing_id', 'video_id']), { readOnly: false, idempotent: true }),
 
   tool('etsy_files_list', 'List digital listing files', 'Read all files attached to one digital listing.', objectSchema({ listing_id: numericId('Etsy listing ID.'), shop: shopSchema }, ['listing_id'])),
   tool('etsy_file_get', 'Get digital listing file', 'Read metadata for one digital listing file.', objectSchema({ listing_id: numericId('Etsy listing ID.'), listing_file_id: numericId('Listing file ID.'), shop: shopSchema }, ['listing_id', 'listing_file_id'])),
@@ -205,7 +217,23 @@ export const ETSY_MCP_TOOLS = [
   tool('etsy_file_delete', 'Delete digital listing file', 'Delete one file from a digital listing. Deleting the final file can convert the listing to physical.', objectSchema({ listing_id: numericId('Etsy listing ID.'), listing_file_id: numericId('Listing file ID.'), shop: shopSchema }, ['listing_id', 'listing_file_id']), { readOnly: false, destructive: true, idempotent: true }),
 
   tool('etsy_listing_properties_get', 'Get listing properties', 'Read all listing properties or one property when property_id is supplied.', objectSchema({ listing_id: numericId('Etsy listing ID.'), property_id: numericId('Optional property ID.'), shop: shopSchema }, ['listing_id'])),
-  tool('etsy_listing_property_write', 'Set or delete listing property', 'Create/update or delete a listing property.', objectSchema({ action: { type: 'string', enum: ['set', 'delete'] }, listing_id: numericId('Etsy listing ID.'), property_id: numericId('Property ID.'), body: bodyObject, shop: shopSchema }, ['action', 'listing_id', 'property_id']), { readOnly: false, destructive: true, idempotent: false }),
+  tool('etsy_listing_properties_set', 'Set listing properties', 'Set one or more property values across listings in the same shop. Group all requested changes in one call. Each item replaces the values for one property. Include all values to keep. Retry only failed items.', objectSchema({
+    shop: shopSchema,
+    changes: {
+      type: 'array', minItems: 1,
+      items: objectSchema({
+        listing_id: numericId('Etsy listing ID.'),
+        property_id: numericId('Property ID.'),
+        value_ids: { type: 'array', items: { type: 'integer', minimum: 1 } },
+        values: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+        scale_id: { type: 'integer', minimum: 1 },
+      }, ['listing_id', 'property_id', 'value_ids', 'values']),
+    },
+  }, ['changes']), { readOnly: false }),
+  tool('etsy_listing_property_delete', 'Delete listing property', 'Remove one property from a listing.', objectSchema({
+    listing_id: numericId('Etsy listing ID.'), property_id: numericId('Property ID.'), shop: shopSchema,
+  }, ['listing_id', 'property_id']), { readOnly: false, destructive: true }),
+  tool('etsy_listing_property_write', 'Set or delete listing property', 'For clients using the original set/delete interface. Prefer etsy_listing_properties_set for updates and etsy_listing_property_delete for removal.', objectSchema({ action: { type: 'string', enum: ['set', 'delete'] }, listing_id: numericId('Etsy listing ID.'), property_id: numericId('Property ID.'), body: bodyObject, shop: shopSchema }, ['action', 'listing_id', 'property_id']), { readOnly: false, destructive: true, idempotent: false }),
   tool('etsy_listing_translation_get', 'Get listing translation', 'Read one listing translation by language.', objectSchema({ listing_id: numericId('Etsy listing ID.'), language, shop: shopSchema }, ['listing_id', 'language'])),
   tool('etsy_listing_translation_write', 'Create or update listing translation', 'Create or update a listing translation.', objectSchema({ action: { type: 'string', enum: ['create', 'update'] }, listing_id: numericId('Etsy listing ID.'), language, body: bodyObject, shop: shopSchema }, ['action', 'listing_id', 'language', 'body']), { readOnly: false, idempotent: false }),
   tool('etsy_variation_images_get', 'Get variation images', 'Read listing variation-image mappings.', objectSchema({ listing_id: numericId('Etsy listing ID.'), shop: shopSchema }, ['listing_id'])),

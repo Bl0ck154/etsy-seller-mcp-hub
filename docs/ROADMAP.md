@@ -4,7 +4,7 @@ This is a seller-hosted MCP server. Any user operates their own instance with th
 
 ## Available today (v0.5.0)
 
-- 79 MCP tools, of which 53 are read-only; local CLI, stdio and optional private HTTP.
+- 84 MCP tools, of which 54 are read-only; local CLI, stdio and optional private HTTP.
 - Own-shop OAuth PKCE, refreshing tokens, typed listing updates and backups where supported.
 - Quick Start, offline setup diagnostics, stock and unshipped-order reports with paging.
 - npm releases via short-lived GitHub OIDC, official MCP Registry listing, maintainer-claimed Glama profile with A badge.

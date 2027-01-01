@@ -1,3 +1,4 @@
+import { id as numericId } from './hub.mjs';
 import { publicConfig } from './config.mjs';
 import { ETSY_MCP_TOOLS } from './mcp-tools.mjs';
 import { buildLowStockReport, summarizeUnshippedReceipts } from './seller-reports.mjs';
@@ -45,6 +46,7 @@ function exposedResult(result) {
   if (Object.prototype.hasOwnProperty.call(result, 'data')) out.data = result.data;
   if (Object.prototype.hasOwnProperty.call(result, 'meta')) out.meta = result.meta;
   if (Object.prototype.hasOwnProperty.call(result, 'backup')) out.backup = result.backup;
+  if (Object.prototype.hasOwnProperty.call(result, 'deleted')) out.deleted = result.deleted;
   return Object.keys(out).length ? out : result;
 }
 
@@ -275,6 +277,29 @@ export class EtsyMcpAdapter {
         }));
       case 'etsy_image_delete':
         return exposedResult(await this.hub.deleteImage(args.listing_id, args.image_id, { shop: shopAlias, backup: true }));
+      case 'etsy_images_delete': {
+        if (!Array.isArray(args.images) || !args.images.length || args.images.length > 15) fail('INVALID_ARGUMENT', 'images must contain 1 to 15 items');
+        const images = args.images.map(item => ({ listing_id: numericId(item?.listing_id, 'listing_id'), image_id: numericId(item?.image_id, 'image_id') }));
+        // Etsy renumbers the remaining images after each deletion, so read the original positions first.
+        const before = new Map();
+        const results = [];
+        for (const { listing_id, image_id } of images) {
+          try {
+            if (!before.has(listing_id)) before.set(listing_id, (await this.hub.listImages(listing_id, { shop: shopAlias })).data?.results || []);
+            const known = before.get(listing_id).find(item => String(item.listing_image_id) === image_id);
+            if (!known) fail('NOT_FOUND', 'Image is not on this listing');
+            const { deleted } = await this.hub.deleteImage(listing_id, image_id, { shop: shopAlias, backup: false, known });
+            results.push({ listing_id, image_id, ok: true, deleted });
+          } catch (error) {
+            results.push({ listing_id, image_id, ok: false, error: error.message });
+          }
+        }
+        return { ok: results.every(r => r.ok), results };
+      }
+      case 'etsy_media_restore':
+        return exposedResult(await this.hub.restoreMedia(args.kind, args.listing_id, args.media_id, { shop: shopAlias, rank: args.rank }));
+      case 'etsy_deleted_media_list':
+        return exposedResult(await this.hub.listDeletedMedia({ shop: shopAlias, listingId: args.listing_id, limit: args.limit }));
 
       case 'etsy_videos_list':
         return exposedResult(await this.hub.listVideos(args.listing_id, { shop: shopAlias }));
@@ -303,11 +328,40 @@ export class EtsyMcpAdapter {
           : shopPath(`/listings/${lid}/properties`);
         return this.api(shopAlias, 'GET', path, { operation: 'mcp.listing.properties.get' });
       }
-      case 'etsy_listing_property_write': { 
-        const lid = need(args.listing_id, 'listing_id');
-        const pid = need(args.property_id, 'property_id');
+      case 'etsy_listing_properties_set': {
+        if (!Array.isArray(args.changes) || !args.changes.length) fail('INVALID_ARGUMENT', 'changes must be a non-empty array');
+        const changes = args.changes.map(({ listing_id, property_id, value_ids, values, scale_id, action }) => {
+          if (action !== undefined || !Array.isArray(value_ids) || !Array.isArray(values) || !values.length ||
+              values.some(v => typeof v !== 'string' || !v.trim())) {
+            fail('INVALID_ARGUMENT', 'Provide value_ids and non-empty values for each property. Use etsy_listing_property_delete for removal.');
+          }
+          return {
+            listing_id: numericId(listing_id, 'listing_id'),
+            property_id: numericId(property_id, 'property_id'),
+            form: defined({ value_ids, values, scale_id }),
+          };
+        });
+        const results = [];
+        for (const { listing_id, property_id, form } of changes) {
+          const path = shopPath(`/listings/${listing_id}/properties/${property_id}`);
+          try {
+            await this.api(shopAlias, 'PUT', path, { form, operation: 'mcp.listing.property.set' });
+            results.push({ listing_id, property_id, ok: true });
+          } catch (error) {
+            results.push({ listing_id, property_id, ok: false, error: error.message });
+          }
+        }
+        return { ok: results.every(r => r.ok), results };
+      }
+      case 'etsy_listing_property_write':
+      case 'etsy_listing_property_delete': {
+        const lid = numericId(args.listing_id, 'listing_id');
+        const pid = numericId(args.property_id, 'property_id');
         const path = shopPath(`/listings/${lid}/properties/${pid}`);
-        if (args.action === 'delete') return this.api(shopAlias, 'DELETE', path, { operation: 'mcp.listing.property.delete' });
+        if (name === 'etsy_listing_property_delete' || args.action === 'delete') {
+          return this.api(shopAlias, 'DELETE', path, { operation: 'mcp.listing.property.delete' });
+        }
+        if (args.action !== 'set') fail('INVALID_ARGUMENT', 'action must be set or delete');
         return this.api(shopAlias, 'PUT', path, { body: args.body || {}, operation: 'mcp.listing.property.set' });
       }
       case 'etsy_listing_translation_get':

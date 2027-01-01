@@ -303,8 +303,12 @@ test('ChatGPT and Claude can independently authorize, exchange and rotate grants
       const wrong=await post('/oauth/authorize',{...q,password:'wrong'});
       assert.equal(wrong.status,401);
       const consent=await post('/oauth/authorize',{...q,password:owner});
-      assert.equal(consent.status,302);
-      const redirect=new URL(consent.headers.get('location'));
+      const isClaude=client.startsWith('https://claude.ai/');
+      assert.equal(consent.status,isClaude?200:302);
+      let callbackUrl;
+      if(isClaude){const page=await consent.text();assert.match(page,/Etsy Hub access approved/);assert.match(page,/Continue to Claude/);assert.equal(consent.headers.get('referrer-policy'),'no-referrer');callbackUrl=page.match(/href="([^"]+)"/)[1].replaceAll('&amp;','&');}else{callbackUrl=consent.headers.get('location');}
+      const redirect=new URL(callbackUrl);
+      assert.equal(redirect.origin+redirect.pathname,callback);
       assert.equal(redirect.searchParams.get('state'),'test-state');
       const code=redirect.searchParams.get('code');
       const params={grant_type:'authorization_code',client_id:client,redirect_uri:callback,code,code_verifier:verifier,resource};

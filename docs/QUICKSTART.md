@@ -64,7 +64,7 @@ The code is single-use, and the local PKCE state expires after 15 minutes. It is
 
 ## Enable full shop management (optional)
 
-The public package exposes **79 MCP tools**, including listing creation, updates, deletion, inventory and media management. New configurations start with read-only Etsy OAuth scopes for safety. To enable changes on **your own shop**:
+The public package exposes **84 MCP tools**, including listing creation, updates, deletion, inventory and media management. New configurations start with read-only Etsy OAuth scopes for safety. To enable changes on **your own shop**:
 
 1. In your local configuration, add only the write scopes needed for the desired operations to `oauth_scopes` (for example, `listings_w` for listing updates and `listings_d` for deletion). Other endpoints may require additional Etsy scopes; check the relevant endpoint documentation.
 2. Run `etsyctl oauth start --shop main --redirect https://your-registered-callback.example/callback` again, then complete consent with `etsyctl oauth complete --state STATE --code CODE`. Changing JSON alone does not upgrade an existing token.
